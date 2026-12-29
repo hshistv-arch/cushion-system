@@ -18,6 +18,11 @@
   svg { width:100%; max-height:74vh; touch-action:pan-y pinch-zoom; -webkit-touch-callout:none; user-select:none; display:block; }
   svg text { pointer-events:none; }
   .ball, .pocket { cursor:pointer; }
+  /* 撞点の絵が画面外のときに右上へ出す。下の台の操作は邪魔しない */
+  #tipFloat { position:fixed; top:calc(8px + env(safe-area-inset-top, 0px)); right:calc(8px + env(safe-area-inset-right, 0px)); z-index:10;
+    pointer-events:none; display:flex; flex-direction:column; align-items:center; gap:2px;
+    padding:6px; background:rgba(15,22,18,.88); border:1px solid #33473a; border-radius:12px; font-size:11px; line-height:1.4; }
+  #tipFloat svg { width:60px; height:60px; max-height:none; }
   svg#tip { width:132px; height:132px; flex:none; touch-action:none; cursor:crosshair; }
   .tipside { display:flex; flex-direction:column; gap:8px; align-items:flex-start; font-size:14px; }
   svg.drawing { touch-action:pinch-zoom; }
@@ -31,6 +36,7 @@
 </style>
 </head>
 <body>
+<div id="tipFloat" aria-hidden="true" hidden><svg viewBox="-1.08 -1.08 2.16 2.16"></svg><span></span></div>
 <main>
   <h1>🎱 クッションシステム</h1>
 
@@ -622,12 +628,18 @@ function tipText() {
   if (y) parts.push(`${y > 0 ? "上" : "下"}（半径の${Math.abs(y).toFixed(2)}）`);
   return parts.join("・") || "中心（捻りなし）";
 }
+const tipFloat = document.getElementById("tipFloat");
+new IntersectionObserver(([e]) => tipFloat.hidden = e.isIntersecting).observe(tip);
 function renderTip() {
   const {x, y} = state.spin;
-  tip.innerHTML = `<circle r="1" fill="#f7f5ee" stroke="#8da294" stroke-width=".03"/>
+  const art = `<circle r="1" fill="#f7f5ee" stroke="#8da294" stroke-width=".03"/>
     <circle r="${TIP_MAX}" fill="none" stroke="#777" stroke-width=".02" stroke-dasharray=".07 .05"/>
     <path d="M-1 0H1M0 -1V1" stroke="#999" stroke-width=".015"/>
     <circle cx="${x}" cy="${-y}" r=".13" fill="#e0372a" stroke="#fff" stroke-width=".025"/>`;
+  tip.innerHTML = art;
+  tipFloat.querySelector("svg").innerHTML = art;
+  const short = [x && (x > 0 ? "右" : "左") + Math.abs(x).toFixed(2), y && (y > 0 ? "上" : "下") + Math.abs(y).toFixed(2)].filter(Boolean);
+  tipFloat.querySelector("span").innerHTML = short.join("<br>") || "中心";
   document.getElementById("tipOut").textContent = tipText();
 }
 // 0.05刻みにして、外周を超えないようにする
