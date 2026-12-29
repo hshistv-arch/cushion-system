@@ -68,14 +68,15 @@
   </div>
   <div class="row" id="aux">
     <span class="label">補助線</span>
-    <button data-aux="draw">線を引く</button>
+    <button data-aux="draw">線を引く・編集</button>
     <button data-aux="extend">クッションまで延長</button>
+    <button data-aux="remove">選んだ線を消す</button>
     <button data-aux="undo">1本戻す</button>
     <button data-aux="clear">全部消す</button>
   </div>
 
   <svg id="table" role="img" aria-label="ビリヤードテーブル。玉をドラッグして配置します"></svg>
-  <p class="note" id="drawHint">台の上をなぞると補助線が引けます。端は玉・ポイント・ポケットに吸い付きます。玉を動かすには「線を引く」をもう一度押してください。</p>
+  <p class="note" id="drawHint">台の上をなぞると補助線が引けます。引いた線をタップすると選択され、両端の丸をドラッグして長さと向きを、線の途中をドラッグして位置を変えられます。端は玉・ポイント・ポケットに吸い付きます。玉を動かすには「線を引く・編集」をもう一度押してください。</p>
   <p class="note" id="goalHint">「目標」の印をドラッグするか、台をタップすると、的玉の到達点を指定できます。クッションの近くや木枠のポイントをタップするとクッション上に置かれます。ポイントの近くでは吸い付きます。到達点まで届く力加減で撞いてください。</p>
   <p class="note" id="ballHint">白＝手玉、黄＝的玉。ドラッグで配置します。<span id="pocketPick">狙うポケットは台のポケットを直接タップして指定します（もう一度タップで解除。指定しない間は自動）。</span>玉以外の場所をなぞると画面がスクロールします。</p>
 
@@ -312,7 +313,7 @@ const state = {
   spin:{x:0, y:0},
   dest:"pocket",               // バンクの到達点："pocket" / "place"
   goal:{x:DIAMOND*6, y:DIAMOND},   // クッション上の目標には rail が付く
-  grid:true, drawing:false, extend:true, lines:[], draft:null,
+  grid:true, drawing:false, extend:true, lines:[], draft:null, picked:null, edit:null,
 };
 let portrait = false, layer = null;
 
@@ -397,6 +398,45 @@ function auxPoint(ev) {
   for (const q of snapPoints()) if (len(sub(p, q)) < dist) { best = q; dist = len(sub(p, q)); }
   return {x:best.x, y:best.y};
 }
+const HANDLE_HIT = 8;   // 端の丸をつかめる距離(cm)
+const LINE_HIT = 6;     // 線をつかめる距離(cm)
+
+// 指した所にある線。端をつかめるのは選択中の線だけ（同じ点から新しい線を引けるように）
+function hitLine(p) {
+  const sel = state.picked;
+  if (sel != null) {
+    const [a, b] = state.lines[sel];
+    const da = len(sub(p, a)), db = len(sub(p, b));
+    if (Math.min(da, db) < HANDLE_HIT) return {i:sel, part:da < db ? 0 : 1};
+    if (segDist(p, a, b) < LINE_HIT) return {i:sel, part:"body"};
+  }
+  for (let i = state.lines.length - 1; i >= 0; i--) {
+    const [a, b] = state.lines[i];
+    const margin = Math.min(HANDLE_HIT, len(sub(b, a)) / 3);
+    if (segDist(p, a, b) < LINE_HIT && len(sub(p, a)) > margin && len(sub(p, b)) > margin) return {i, part:"body"};
+  }
+  return null;
+}
+// 線全体を d だけ動かす。台からはみ出さず、端が目印の近くなら吸い付く
+function moveLine([a, b], d) {
+  const fit = (v, lo, hi, max) => Math.max(-lo, Math.min(max - hi, v));
+  const dx = fit(d.x, Math.min(a.x, b.x), Math.max(a.x, b.x), W);
+  const dy = fit(d.y, Math.min(a.y, b.y), Math.max(a.y, b.y), H);
+  const moved = [a, b].map(p => ({x:p.x + dx, y:p.y + dy}));
+  let best = null, dist = SNAP;
+  for (const end of moved) for (const q of snapPoints())
+    if (len(sub(q, end)) < dist) { best = sub(q, end); dist = len(best); }
+  if (!best) return moved;
+  const snapped = moved.map(p => ({x:p.x + best.x, y:p.y + best.y}));
+  return snapped.every(p => p.x >= -.01 && p.x <= W+.01 && p.y >= -.01 && p.y <= H+.01) ? snapped : moved;
+}
+function dragLine(ev) {
+  const {i, part, from, orig} = state.edit;
+  if (len(sub(toTable(ev), from)) <= 2) { state.lines[i] = orig; return; }
+  if (part === "body") state.lines[i] = moveLine(orig, sub(toTable(ev), from));
+  else state.lines[i] = orig.map((p, n) => n === part ? auxPoint(ev) : p);
+}
+
 // 線 a-b を両側のクッションまで延ばす
 function extendLine([a, b]) {
   const d = sub(b, a);
@@ -420,8 +460,11 @@ function auxMarkup() {
     let s = "";
     const ends = state.extend && len(sub(l[1], l[0])) > 0.1 ? extendLine(l) : l;
     if (state.extend) s += line(ends, `stroke="${LINE_COLOR}" stroke-width=".6" stroke-dasharray="2 2"`);
-    s += line(l, `stroke="${LINE_COLOR}" stroke-width=".9"`);
-    for (const p of l) s += circle(p, 1.3, `fill="${LINE_COLOR}"`);
+    const on = state.drawing && state.picked === i;
+    s += line(l, `stroke="${LINE_COLOR}" stroke-width="${on ? 1.8 : .9}"`);
+    for (const p of l) s += on
+      ? circle(p, 4, `fill="${LINE_COLOR}" fill-opacity=".35" stroke="#fff" stroke-width=".8"`)
+      : circle(p, 1.3, `fill="${LINE_COLOR}"`);
     s += text({x:(l[0].x+l[1].x)/2, y:(l[0].y+l[1].y)/2}, i + 1, `font-size="6" font-weight="700" fill="${LINE_COLOR}" stroke="#063" stroke-width="1.6" paint-order="stroke"`);
     return s;
   }).join("");
@@ -429,7 +472,8 @@ function auxMarkup() {
 function renderLineInfo() {
   document.getElementById("lineInfo").innerHTML = state.lines.map((l, i) => {
     const [a, b] = state.extend ? extendLine(l) : l;
-    return `補助線${i+1}：${endText(a)} ⇔ ${endText(b)}`;
+    const length = Math.round(len(sub(l[1], l[0])));
+    return `補助線${i+1}（長さ 約${length}cm）：${endText(a)} ⇔ ${endText(b)}`;
   }).join("<br>");
 }
 
@@ -621,6 +665,7 @@ function syncButtons() {
   document.querySelector('[data-aux="draw"]').setAttribute("aria-pressed", state.drawing);
   document.querySelector('[data-aux="extend"]').setAttribute("aria-pressed", state.extend);
   for (const k of ["undo","clear"]) document.querySelector(`[data-aux="${k}"]`).disabled = !state.lines.length;
+  document.querySelector('[data-aux="remove"]').disabled = !state.drawing || state.picked == null;
   document.getElementById("drawHint").hidden = !state.drawing;
   document.getElementById("ballHint").hidden = state.drawing;
   document.getElementById("reboundOut").textContent = state.k.toFixed(2);
@@ -638,10 +683,11 @@ document.addEventListener("click", ev => {
   }
   else if (b.dataset.tip) { state.spin = {x:0, y:0}; state.sel = 0; }
   else if (b.dataset.grid) state.grid = !!+b.dataset.grid;
-  else if (b.dataset.aux === "draw") state.drawing = !state.drawing;
+  else if (b.dataset.aux === "draw") { state.drawing = !state.drawing; state.picked = null; }
   else if (b.dataset.aux === "extend") state.extend = !state.extend;
-  else if (b.dataset.aux === "undo") state.lines.pop();
-  else if (b.dataset.aux === "clear") state.lines = [];
+  else if (b.dataset.aux === "remove") { state.lines.splice(state.picked, 1); state.picked = null; }
+  else if (b.dataset.aux === "undo") { state.lines.pop(); state.picked = null; }
+  else if (b.dataset.aux === "clear") { state.lines = []; state.picked = null; }
   else if (b.dataset.sel) state.sel = +b.dataset.sel;
   syncButtons(); render();
 });
@@ -675,16 +721,25 @@ svg.addEventListener("pointerdown", ev => {
   const ball = ev.target.dataset.ball;
   grabbed = !!ball;
   if (state.drawing) {
-    const p = auxPoint(ev);
-    state.draft = [p, p];
+    if (state.edit || state.draft) return;   // 2本目の指は無視する
+    const raw = toTable(ev), hit = hitLine(raw);
     svg.setPointerCapture(ev.pointerId);
-    render();
+    if (hit) {
+      state.picked = hit.i;
+      state.edit = {...hit, from:raw, orig:state.lines[hit.i], id:ev.pointerId};
+    } else {
+      state.picked = null;
+      const p = auxPoint(ev);
+      state.draft = [p, p];
+    }
+    syncButtons(); render();
   } else if (ball) {
     drag = ball;
     svg.setPointerCapture(ev.pointerId);
   }
 });
 svg.addEventListener("pointermove", ev => {
+  if (state.edit) { if (ev.pointerId === state.edit.id) { dragLine(ev); render(); } return; }
   if (state.draft) { state.draft = [state.draft[0], auxPoint(ev)]; render(); return; }
   if (!drag) return;
   const p = toTable(ev);
@@ -697,6 +752,16 @@ svg.addEventListener("pointermove", ev => {
 });
 for (const t of ["pointerup","pointercancel"]) svg.addEventListener(t, ev => {
   drag = null;
+  if (state.edit) {
+    if (ev.pointerId !== state.edit.id) return;
+    const {i, orig, from} = state.edit;
+    if (t === "pointerup" && len(sub(toTable(ev), from)) > 2) dragLine(ev);   // 選ぶだけのタップでは動かさない
+    else state.lines[i] = orig;
+    if (len(sub(state.lines[i][1], state.lines[i][0])) <= 4) state.lines[i] = orig;  // 短すぎる線にはしない
+    state.edit = null;
+    syncButtons(); render();
+    return;
+  }
   if (!state.draft) return;
   const a = state.draft[0], b = t === "pointerup" ? auxPoint(ev) : state.draft[1];  // 指を離した位置を終点にする
   if (t === "pointerup" && len(sub(b, a)) > 4) state.lines.push([a, b]);  // タップだけなら引かない
